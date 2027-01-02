@@ -672,12 +672,30 @@ nml_mat *nml_mat_dot(nml_mat *m1, nml_mat *m2) {
     NML_ERROR(CANNOT_MULITPLY);
     return NULL;
   }
-  int i, j, k;
-  nml_mat *r = nml_mat_new(m1->num_rows, m2->num_cols);
-  for(i = 0; i < r->num_rows; i++) {
-    for(j = 0; j < r->num_cols; j++) {
-      for(k = 0; k < m1->num_cols; k++) {
-        r->data[i][j] += m1->data[i][k] * m2->data[k][j];
+  unsigned int i, j, k;
+  unsigned int r_rows = m1->num_rows;
+  unsigned int r_cols = m2->num_cols;
+  unsigned int inner = m1->num_cols;
+  nml_mat *r = nml_mat_new(r_rows, r_cols);
+  if (r_cols == 1) {
+    for(i = 0; i < r_rows; i++) {
+      const double *m1_row = m1->data[i];
+      double sum = 0.0;
+      for(k = 0; k < inner; k++) {
+        sum += m1_row[k] * m2->data[k][0];
+      }
+      r->data[i][0] = sum;
+    }
+    return r;
+  }
+  for(i = 0; i < r_rows; i++) {
+    double * restrict r_row = r->data[i];
+    const double *m1_row = m1->data[i];
+    for(k = 0; k < inner; k++) {
+      double aik = m1_row[k];
+      const double * restrict m2_row = m2->data[k];
+      for(j = 0; j < r_cols; j++) {
+        r_row[j] += aik * m2_row[j];
       }
     }
   }
@@ -1145,35 +1163,51 @@ void nml_mat_qr_free(nml_mat_qr *qr) {
 
 // M = QR
 nml_mat_qr *nml_mat_qr_solve(nml_mat *m) {
-
+  unsigned int nrows = m->num_rows;
+  unsigned int ncols = m->num_cols;
   nml_mat_qr *qr = nml_mat_qr_new();
-  nml_mat *Q = nml_mat_cp(m);
-  nml_mat *R = nml_mat_new(m->num_rows, m->num_cols);
+  nml_mat *Q = nml_mat_new(nrows, ncols);
+  nml_mat *R = nml_mat_new(nrows, ncols);
 
-  int j, k;
-  double l2norm;
-  double rkj;
-  nml_mat *aj;
-  nml_mat *qk;
-  for(j=0; j < m->num_cols; j++) {    
-    rkj = 0.0;
-    aj = nml_mat_col_get(m, j);
+  double *scratch = malloc((size_t)(ncols + 1) * (size_t)nrows * sizeof(*scratch));
+  NP_CHECK(scratch);
+  double *q_cols = scratch;
+  double *m_col = scratch + (size_t)ncols * (size_t)nrows;
+
+  unsigned int i, j, k;
+  for(j = 0; j < ncols; j++) {
+    double * restrict qj = q_cols + (size_t)j * (size_t)nrows;
+    for(i = 0; i < nrows; i++) {
+      double val = m->data[i][j];
+      m_col[i] = val;
+      qj[i] = val;
+    }
     for(k = 0; k < j; k++) {
-       rkj = nml_vect_dot(m, j, Q, k);
-       R->data[k][j] = rkj;
-       qk = nml_mat_col_get(Q, k);
-       nml_mat_col_mult_r(qk, 0, rkj);
-       nml_mat_sub_r(aj, qk);
-       nml_mat_free(qk);
+      const double * restrict qk = q_cols + (size_t)k * (size_t)nrows;
+      double rkj = 0.0;
+      for(i = 0; i < nrows; i++) {
+        rkj += m_col[i] * qk[i];
+      }
+      R->data[k][j] = rkj;
+      for(i = 0; i < nrows; i++) {
+        qj[i] -= qk[i] * rkj;
+      }
     }
-    for(k = 0; k < Q->num_rows; k++) {
-      Q->data[k][j] = aj->data[k][0];
+    double sq_sum = 0.0;
+    for(i = 0; i < nrows; i++) {
+      sq_sum += qj[i] * qj[i];
     }
-    l2norm = nml_mat_col_l2norm(Q, j);
-    nml_mat_col_mult_r(Q, j, 1/l2norm);
+    double l2norm = sqrt(sq_sum);
+    double inv_norm = 1.0 / l2norm;
+    for(i = 0; i < nrows; i++) {
+      double v = qj[i] * inv_norm;
+      qj[i] = v;
+      Q->data[i][j] = v;
+    }
     R->data[j][j] = l2norm;
-    nml_mat_free(aj);
   }
+
+  free(scratch);
   qr->Q = Q;
   qr->R = R;
   return qr;
